@@ -282,3 +282,48 @@ Documentation: [Fiber Network](https://www.fiber.world/docs) · [Fiber invoice R
 ### License
 
 No reuse license is granted by this README. Choose a license before publishing.
+
+
+ Agie: Phase 2 backend implementation patch (testnet only)
+
+**Implements:** normalized append-only two-sided ledger postings, idempotent verified-sale credits, retained lender repayment postings, balances API, a polling settlement worker, CKB pending-confirmation checker, and a **private relayer submission interface**. **Does not implement:** a CKB signer/transaction builder or production-grade on-chain anchoring, external withdrawal settlement, full loan custody/disbursement model, or real Fiber testnet deployment. The backend still uses existing JSON `Record` objects for merchants, sales, and loans, and its legacy loan disbursement route still requires a recipient's Fiber invoice. No claim of completed end-to-end integration is made.
+
+## Install into backend
+
+1. Backup/commit your working code first. Extract the archive into a temporary folder.
+2. Copy all files under `ledger/` into the existing backend `ledger/` folder. **Replace** `ledger/models.py` but **retain** original `ledger/migrations/0001_initial.py` (this archive only includes migration 0002).
+3. Copy `apply_backend.py` into the backend root and execute `python apply_backend.py` **once**. It checks the exact expected source text in `ledger/views.py` and exits without touching the file if the source differs. It also adds `dj-database-url` to `requirements.txt` if absent.
+4. Install requirements; run `python manage.py check`, `python manage.py makemigrations --check --dry-run`, then `python manage.py migrate`.
+5. Run `python manage.py test ledger.tests ledger.tests_accounting ledger.tests_relayer`.
+6. Configure `AGIE_OPERATOR_FIBER_RPC` pointing to an independently deployed operator testnet node. Set `AGIE_OPERATOR_FIBER_AUTH` if your private RPC gateway uses Bearer authentication. **Never publish RPC port or any secrets to the browser.**
+7. Run `python manage.py reconcile_fiber --limit 100` periodically through your scheduler, and `python manage.py check_ckb_anchors` to confirm pending on-chain receipts. Do not run two reconciler instances without a serialization/single-leader arrangement; database locks cover each sale but no distributed lease is included.
+8. Optional: `python manage.py submit_ckb_anchors --limit 25` requires a **separately built, deployed, authenticated** signing relayer at `AGIE_RELAYER_URL` and token `AGIE_RELAYER_TOKEN`. The relayer must return `{ "tx_hash": "0x..." }` after signing and broadcasting a transaction embedding the **exact** `outputs_data` commitment. Do NOT expose an unauthenticated signing endpoint. The command does not sign, and transaction submission is not confirmation.
+
+## New API
+
+`POST /api/balance/`, `Authorization: Bearer <merchant-or-lender-token>`, JSON `{}`.
+
+Merchants receive `available_shannons`; lenders receive `retained_repayments_shannons`. These are internal testnet accounting entries, **not** a withdrawal guarantee or evidence of a lender having received funds. Only operator-verified Fiber sale receipts enter merchant available balances. Loan allocations move available merchant liabilities into lender repayment liabilities. Ledger transfer pairs sum to zero, keyed uniquely by sale or loan/sale to prevent duplicate credits/allocations.
+
+## Critical limitations and upgrade path
+
+- Existing data **is not backfilled** into the new ledger. Treat balances as accounting entries from the migration point onwards; preserve old records. Do not run a blind backfill on historical sales that may already have been paid out.
+- New ledger integration **intentionally disables the legacy `/api/payout/` route** because sending a non-idempotent external payment while holding a DB transaction can double-send on retries. Your legacy `SalePayout` frontend may show an error until replaced. Implement a durable withdrawal intent, reserve funds, require merchant authorization, use unique payment intents, and reconcile outgoing network payments before enabling withdrawals.
+- Existing disbursement remains the original operator-to-borrower-invoice route, not walletless disbursement, and does not create a proper loan principal ledger credit. This patch does not assert the loan lifecycle is complete.
+- The original `/api/payment/` still makes an RPC under `transaction.atomic`; production-grade deployment should use a proper fetch-then-locked-commit service. The new management command uses that pattern for pending invoices.
+- The relayer client alone cannot anchor receipts; it deliberately fails closed when relayer service is not configured. Running a signed sponsor transaction requires a separately secured CKB signing implementation and live testnet verification.
+- The existing merchant registration uses bearer token storage and no recovery; production-grade authentication, account recovery, audit trails, business identity, compliance and financial security review are outstanding.
+- Never enable mainnet custody using this patch. Test thoroughly with funded independent testnet Fiber nodes, channel liquidity, real CKB transactions and failure injection.
+
+## Run under version control
+
+```sh
+python3 apply_backend.py
+python3 -m pip install -r requirements.txt
+python3 manage.py check
+python3 manage.py makemigrations --check --dry-run
+python3 manage.py migrate
+python3 manage.py test ledger.tests ledger.tests_accounting ledger.tests_relayer
+python3 manage.py reconcile_fiber --limit 100
+python3 manage.py check_ckb_anchors
+```

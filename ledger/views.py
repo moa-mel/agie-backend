@@ -17,6 +17,7 @@ from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
 from .models import Record
+from .accounting import receive_sale, retain_repayment, balance as account_balance
 from .fiber_service import FiberGateway, FiberUnavailable
 from .ckb_service import CKBError, receipt_commitment, verify_commitment, broadcast_signed_transaction
 
@@ -125,6 +126,12 @@ def run(req, action, body):
 
     user=auth_user(req)
     actor=user['id']
+    if action=='balance':
+        if user['role']=='merchant':
+            return {'available_shannons':account_balance('merchant',actor,'available'),
+                    'notice':'Internal testnet liability, not a withdrawable wallet balance'}
+        return {'retained_repayments_shannons':account_balance('lender',actor,'repayments'),
+                'notice':'Internal retained allocations only; no real payout made'}
     if action=='dashboard':
         own_sales=[public_sale(s) for s in allof('sale') if s['merchant']==actor]
         loans=[l for l in allof('loan') if l['merchant']==actor or l.get('lender')==actor or
@@ -176,6 +183,7 @@ def run(req, action, body):
         s['payment_status']=status['status']
         if status['paid']:
             s.update(paid=True,settled_at=now())
+            receive_sale(s)
             allocate_repayments(s)
         save('sale',s)
         return {'verified':bool(s.get('paid')),'status':s['payment_status'], 'sale':public_sale(s)}
@@ -273,6 +281,9 @@ def run(req, action, body):
             save('loan',loan)
         return {'settled':detail['settled'],'status':detail['status'],'loan':loan}
     if action=='payout':
+        # Disabled until an idempotent, authorized withdrawal ledger is implemented.
+        # Calling send_payment under DB transaction risks duplicate external sends.
+        raise ValueError('Legacy invoice-based payouts are disabled in ledger migration mode; withdrawals need a dedicated safe processor')
         # Operator received sales funds. For any mandated active loan, a percentage is
         # retained for repayment; the balance can be paid to the merchant invoice.
         s=get(body['id'],'sale')
@@ -320,6 +331,7 @@ def allocate_repayments(sale):
         due=min(remaining, sale['amount']*loan['rate']//100, remaining_sale_proceeds)
         if due<=0: continue
         remaining_sale_proceeds -= due
+        retain_repayment(loan,sale,due)
         loan['allocations'].append({'sale':sale['id'],'due':due,'status':'retained','at':now()})
         loan['repaid']=loan.get('repaid',0)+due
         if loan['repaid']>=loan['amount']: loan['status']='repaid'
