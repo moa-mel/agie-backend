@@ -10,9 +10,9 @@ from .models import LedgerAccount, LedgerPosting, LedgerEvent
 
 
 def account_for(owner_type: str, owner_id: str, kind: str):
-    if owner_type not in {'operator', 'merchant', 'lender'}:
+    if owner_type not in {'operator', 'merchant', 'lender', 'customer'}:
         raise ValueError('Unsupported account owner')
-    if kind not in {'clearing', 'available', 'repayments', 'deposits', 'reserved'}:
+    if kind not in {'clearing', 'available', 'repayments', 'deposits', 'reserved', 'managed_available', 'managed_reserved'}:
         raise ValueError('Unsupported account type')
     account, _ = LedgerAccount.objects.get_or_create(
         owner_type=owner_type, owner_id=owner_id, kind=kind)

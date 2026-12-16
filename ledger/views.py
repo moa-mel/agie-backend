@@ -16,13 +16,13 @@ from django.db import transaction
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
-from .models import Record, FiberTransfer, LoanDeposit
+from .models import Record, FiberTransfer, LoanDeposit, ManagedPayment, SavedPurchase
 from .accounting import receive_sale, retain_repayment, balance as account_balance
 from .fiber_service import FiberGateway, FiberUnavailable
 from .ckb_service import CKBError
 from .receipt_anchors import anchor_details, eligible
 from . import fiber_outbox as outbox
-from . import security
+from . import security, managed_payments as managed
 
 
 def uid(): return str(uuid.uuid4())
@@ -91,14 +91,14 @@ def endpoint(request, action):
                 outbox.lock_finance()
             result=run(request,action,request.data)
         return Response(result)
-    except (ValueError, KeyError, TypeError, InvalidSignature, FiberUnavailable, CKBError, Record.DoesNotExist, FiberTransfer.DoesNotExist) as exc:
+    except (ValueError, KeyError, TypeError, InvalidSignature, FiberUnavailable, CKBError, Record.DoesNotExist, FiberTransfer.DoesNotExist, ManagedPayment.DoesNotExist) as exc:
         return Response({'error':str(exc) if isinstance(exc,(ValueError,FiberUnavailable,CKBError)) else 'Invalid request'},status=400)
     except Exception:
         return Response({'error':'The service could not complete the request.'},status=503)
 
 def run(req, action, body):
     if action=='register':
-        require(body.get('role') in ('merchant','lender') and str(body.get('name','')).strip(), 'Name and role required')
+        require(body.get('role') in ('merchant','lender','customer') and str(body.get('name','')).strip(), 'Name and role required')
         return security.initialize({'id':uid(),'role':body['role'],'name':str(body['name']).strip()[:120],'created':now()})
     if action=='recover':
         return security.recover(body)
@@ -113,6 +113,13 @@ def run(req, action, body):
         sale=get(body['id'],'sale')
         if action=='receipt': return public_sale(sale)
         require(not sale.get('signature'),'Receipt already confirmed')
+        # Managed purchase signatures are restricted to the paying workspace.
+        # Existing public cash and externally paid receipt confirmation remains supported.
+        job=ManagedPayment.objects.filter(kind='purchase',target_id=sale['id']).exclude(state__in=('failed','cancelled')).first()
+        if job:
+            customer=auth_user(req)
+            require(customer['role']=='customer' and customer['id']==job.owner_id,'Only the managed paying customer may confirm this receipt')
+            require(job.state=='settled','Managed payment is not fully verified')
         require(sale['method']=='cash' or sale.get('paid'),'Fiber settlement not verified')
         key_raw=base64.b64decode(body['key'],validate=True)
         sig=base64.b64decode(body['signature'],validate=True)
@@ -129,6 +136,28 @@ def run(req, action, body):
     actor=user['id']
     if action=='recovery_setup':
         return security.rotate_recovery(actor)
+    if action=='managed_balance':
+        return managed.snapshot(user)
+    if action=='customer_dashboard':
+        require(user['role']=='customer','Customer workspace required')
+        purchases=[]
+        for saved in SavedPurchase.objects.filter(customer_id=actor).order_by('-created_at')[:100]:
+            row=Record.objects.filter(pk=saved.sale_id,kind='sale').first()
+            if row:
+                purchases.append(public_sale(row.data))
+        return {'user':{'id':actor,'name':user['name'],'role':'customer'},'purchases':purchases,**managed.snapshot(user)}
+    if action=='save_purchase':
+        return public_sale(managed.save_purchase(user,body['id']))
+    if action=='managed_pay':
+        job=managed.queue(user,'purchase',body['id'],body['amount'],body['payment_hash'],managed.payer_gateway(),FiberGateway())
+        return managed.status_data(job)
+    if action=='managed_fund':
+        job=managed.queue(user,'loan_deposit',body['id'],body['amount'],body['payment_hash'],managed.payer_gateway(),FiberGateway())
+        return managed.status_data(job)
+    if action=='cancel_managed':
+        return managed.status_data(managed.cancel(user,body['id']))
+    if user['role']=='customer' and action!='dashboard':
+        raise ValueError('Use the customer dashboard for this workspace')
     if action in ('balance','transfers'):
         from django.db.models import Sum
         role=user['role']
@@ -150,6 +179,7 @@ def run(req, action, body):
             data['transfers']=[outbox.job_data(j) for j in jobs.order_by('-created_at')[:100]]
         return data
     if action=='withdraw':
+        require(user['role'] in ('merchant','lender'),'Merchant or lender required')
         return outbox.job_data(outbox.request_withdrawal(user,body,FiberGateway()))
     if action=='cancel_transfer':
         return outbox.job_data(outbox.cancel_queued(actor,body['id']))
