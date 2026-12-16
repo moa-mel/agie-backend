@@ -19,7 +19,7 @@ class Command(BaseCommand):
         while True:
             commands = ['check_ckb_anchors','submit_ckb_anchors']
             if not opts['skip_fiber']:
-                commands.insert(0,'reconcile_fiber')
+                commands[0:0] = ['reconcile_fiber','reconcile_loan_deposits','process_fiber_transfers']
             for command in commands:
                 close_old_connections()
                 try:

@@ -16,10 +16,13 @@ from django.db import transaction
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 
-from .models import Record
+from .models import Record, FiberTransfer, LoanDeposit
 from .accounting import receive_sale, retain_repayment, balance as account_balance
 from .fiber_service import FiberGateway, FiberUnavailable
-from .ckb_service import CKBError, receipt_commitment, verify_commitment, broadcast_signed_transaction
+from .ckb_service import CKBError
+from .receipt_anchors import anchor_details, eligible
+from . import fiber_outbox as outbox
+from . import security
 
 
 def uid(): return str(uuid.uuid4())
@@ -39,7 +42,7 @@ def save(kind, data):
     return data
 
 def public_sale(s):
-    return {key:value for key,value in s.items() if key not in ('key','token')}
+    return {**{key:value for key,value in s.items() if key not in ('key','token')}, **anchor_details(s)}
 
 def settled_sales(merchant):
     return [s for s in allof('sale') if s['merchant']==merchant and s['method']=='fiber' and s.get('paid')]
@@ -62,12 +65,7 @@ def credit(merchant):
             'explanation':'Transparent activity score, not a regulated credit rating. Only settled Fiber payments increase the borrowing limit.'}
 
 def auth_user(req):
-    bearer = req.headers.get('Authorization', '')
-    token = bearer[7:] if bearer.startswith('Bearer ') else ''
-    require(bool(token), 'Authentication required')
-    user = next((u for u in allof('user') if secrets.compare_digest(u.get('token',''),token)),None)
-    require(user is not None,'Invalid token')
-    return user
+    return security.authenticate(req)
 
 def invoice_for(gateway, amount, description, kind, subject_id):
     r=gateway.create_invoice(amount, f'Agie {kind} {subject_id}: {description}')
@@ -87,20 +85,23 @@ def endpoint(request, action):
     # Transaction is kept for data consistency, but RPCs have their own settlement lifecycle.
     try:
         with transaction.atomic():
+            # All API money writes and credential rotations use the same lock
+            # order as workers. Existing Phase 3 anchor writes do not touch money.
+            if action not in ('receipt','profile','dashboard','statement','balance','transfers','anchor'):
+                outbox.lock_finance()
             result=run(request,action,request.data)
         return Response(result)
-    except (ValueError, KeyError, TypeError, InvalidSignature, FiberUnavailable, CKBError, Record.DoesNotExist) as exc:
-        return Response({'error':str(exc)},status=400)
-    except Exception as exc:
-        if os.getenv('DEBUG','1')=='1':
-            return Response({'error':f'Unsuccessful request: {exc}'},status=503)
+    except (ValueError, KeyError, TypeError, InvalidSignature, FiberUnavailable, CKBError, Record.DoesNotExist, FiberTransfer.DoesNotExist) as exc:
+        return Response({'error':str(exc) if isinstance(exc,(ValueError,FiberUnavailable,CKBError)) else 'Invalid request'},status=400)
+    except Exception:
         return Response({'error':'The service could not complete the request.'},status=503)
 
 def run(req, action, body):
     if action=='register':
         require(body.get('role') in ('merchant','lender') and str(body.get('name','')).strip(), 'Name and role required')
-        return save('user',{'id':uid(),'role':body['role'],'name':str(body['name']).strip()[:120],
-                            'token':secrets.token_hex(32),'created':now()})
+        return security.initialize({'id':uid(),'role':body['role'],'name':str(body['name']).strip()[:120],'created':now()})
+    if action=='recover':
+        return security.recover(body)
     if action=='profile':
         m=next((u for u in allof('user') if u['id']==body.get('id') and u['role']=='merchant'),None)
         require(m is not None,'Merchant not found')
@@ -126,12 +127,36 @@ def run(req, action, body):
 
     user=auth_user(req)
     actor=user['id']
-    if action=='balance':
-        if user['role']=='merchant':
-            return {'available_shannons':account_balance('merchant',actor,'available'),
-                    'notice':'Internal testnet liability, not a withdrawable wallet balance'}
-        return {'retained_repayments_shannons':account_balance('lender',actor,'repayments'),
-                'notice':'Internal retained allocations only; no real payout made'}
+    if action=='recovery_setup':
+        return security.rotate_recovery(actor)
+    if action in ('balance','transfers'):
+        from django.db.models import Sum
+        role=user['role']
+        key='available' if role=='merchant' else 'repayments'
+        available=account_balance(role,actor,key)
+        jobs=FiberTransfer.objects.filter(owner_id=actor)
+        held=jobs.exclude(state__in=outbox.FINAL).aggregate(total=Sum('amount'))['total'] or 0
+        sent=jobs.filter(state='settled').aggregate(total=Sum('amount'))['total'] or 0
+        data={'available_shannons':str(available),'reserved_shannons':str(held),
+              'sent_shannons':str(sent),'role':role,'enabled':outbox.enabled() and bool(outbox.FinancialMutex.objects.get(pk='fiber').node_pubkey) and not outbox.legacy_blockers(),
+              'notice':'Verified internal testnet liabilities; network payouts require a fresh receiver invoice'}
+        if role=='lender':
+            data['retained_repayments_shannons']=str(available)
+        if action=='balance':
+            # Preserve pre-Phase4 numeric response; new funds UI uses exact strings.
+            data['available_shannons']=available
+            if role=='lender': data['retained_repayments_shannons']=available
+        if action=='transfers':
+            data['transfers']=[outbox.job_data(j) for j in jobs.order_by('-created_at')[:100]]
+        return data
+    if action=='withdraw':
+        return outbox.job_data(outbox.request_withdrawal(user,body,FiberGateway()))
+    if action=='cancel_transfer':
+        return outbox.job_data(outbox.cancel_queued(actor,body['id']))
+    if action=='loan_credit':
+        return outbox.credit_loan(user,body,FiberGateway())
+    if action=='loan_refund':
+        return outbox.job_data(outbox.request_loan_transfer(user,body,FiberGateway(),refund=True))
     if action=='dashboard':
         own_sales=[public_sale(s) for s in allof('sale') if s['merchant']==actor]
         loans=[l for l in allof('loan') if l['merchant']==actor or l.get('lender')==actor or
@@ -157,7 +182,11 @@ def run(req, action, body):
         s=get(body['id'],'sale')
         require(s['merchant']==actor and s['method']=='fiber', 'Fiber sale not owned by merchant')
         if s.get('invoice'): return public_sale(s)
-        detail=invoice_for(FiberGateway(), s['amount'], s['description'], 'sale', s['id'])
+        gateway=FiberGateway()
+        outbox.check_bound_receive(gateway)
+        detail=invoice_for(gateway, s['amount'], s['description'], 'sale', s['id'])
+        outbox.check_bound_receive(gateway,detail['receiver_pubkey'])
+        outbox.check_hash_unused(outbox.normalize_hash(detail['payment_hash']))
         s.update(**detail,payment_status='awaiting_settlement',payment_verification='receiver_rpc')
         return save('sale',s)
     if action=='invoice':
@@ -179,7 +208,9 @@ def run(req, action, body):
         if s.get('paid'): return {'verified':True,'status':'Paid'}
         require(s.get('payment_verification')=='receiver_rpc',
                 'Merchant browser invoice is not verifiable by Agie operator; use trusted checkout instead')
-        status=parse_status(FiberGateway(),s)
+        gateway=FiberGateway()
+        outbox.check_bound_receive(gateway,s.get('receiver_pubkey'))
+        status=parse_status(gateway,s)
         s['payment_status']=status['status']
         if status['paid']:
             s.update(paid=True,settled_at=now())
@@ -189,31 +220,26 @@ def run(req, action, body):
         return {'verified':bool(s.get('paid')),'status':s['payment_status'], 'sale':public_sale(s)}
     if action=='anchor':
         s=get(body['id'],'sale')
-        require(s['merchant']==actor and s.get('signature'),'Merchant and confirmed receipt required')
-        commitment=receipt_commitment(s)
-        if body.get('signed_transaction'):
-            tx_hash=broadcast_signed_transaction(body['signed_transaction'])
-            s['anchor_pending']=tx_hash
-            save('sale',s)
-            return {'commitment':commitment,'pending_transaction':tx_hash}
-        tx_hash=body.get('tx') or s.get('anchor_pending')
-        if not tx_hash: return {'commitment':commitment,'message':'Sign a CKB tx with this exact outputs_data in your CKB wallet.'}
-        verify_commitment(tx_hash,commitment)
-        s['anchor']=tx_hash
-        save('sale',s)
-        return {'commitment':commitment,'verified':True,'transaction':tx_hash}
+        require(s['merchant']==actor,'Merchant required')
+        # Status only: never accept a browser-signed or externally supplied transaction.
+        require(not body.get('signed_transaction') and not body.get('tx'),
+                'Anchors are submitted and verified automatically by the private relayer')
+        return anchor_details(s)
     if action=='loan':
         require(user['role']=='merchant','Merchant required')
-        loan_amount=positive(body['amount'])
+        loan_amount=outbox.parse_amount(body['amount'])
         limit=credit(actor)['borrowing_limit']
-        require(loan_amount<=limit and limit>0,'Loan above verified Fiber sales eligibility limit')
+        exposure=sum(max(0,l['amount']-l.get('repaid',0)) for l in allof('loan')
+                     if l['merchant']==actor and l['status'] not in ('repaid','cancelled','rejected'))
+        require(loan_amount+exposure<=limit and limit>0,'Loan above remaining verified Fiber sales eligibility limit')
         return save('loan',default_loan(loan_amount,str(body.get('purpose','')),actor))
     if action=='mandate':
         loan=get(body['id'],'loan')
         require(user['role']=='merchant' and loan['merchant']==actor,'Only borrower can authorize repayment')
-        require(loan['status'] in ('approved','funded','active'),'Loan must be approved first')
+        require(loan['status'] in ('approved','deposit_pending','deposit_verified'),'Loan must be approved and not disbursed')
         rate=int(body.get('rate',10))
         require(1<=rate<=30,'Repayment rate must be 1-30%')
+        require(not loan.get('mandate') or loan.get('rate')==rate,'Repayment mandate cannot be changed once authorized')
         loan.update(mandate=True,rate=rate,mandate_at=now())
         return save('loan',loan)
     if action=='approve':
@@ -222,84 +248,50 @@ def run(req, action, body):
         loan.update(lender=actor,status='approved')
         return save('loan',loan)
     if action=='funding_invoice':
-        # Lender pays into testnet clearing wallet; this is custodial testnet functionality.
+        outbox.check_enabled();outbox.require_no_legacy()
         loan=get(body['id'],'loan')
-        require(loan.get('lender')==actor and loan['status'] in ('approved','deposit_pending'),'Only approving lender can deposit')
+        require(loan.get('lender')==actor and user['role']=='lender' and loan['status'] in ('approved','deposit_pending'),'Only approving lender can deposit')
+        require(loan.get('mandate'),'Borrower must first authorize the repayment mandate')
         if loan.get('deposit_invoice'): return loan
-        detail=invoice_for(FiberGateway(),loan['amount'],'Lender deposit','loan',loan['id'])
+        gateway=FiberGateway();operator=outbox.pinned_node(gateway)
+        detail=invoice_for(gateway,loan['amount'],'Lender deposit','loan',loan['id'])
+        outbox.check_hash_unused(outbox.normalize_hash(detail['payment_hash']))
+        require(outbox.normalize_pubkey(detail['receiver_pubkey'])==operator,'Deposit receiver changed')
         loan.update(deposit_invoice=detail['invoice'],deposit_payment_hash=detail['payment_hash'],
-                    status='deposit_pending')
+                    deposit_node=operator,status='deposit_pending')
         return save('loan',loan)
     if action=='verify_deposit':
-        loan=get(body['id'],'loan')
-        require(loan.get('lender')==actor and loan['status']=='deposit_pending','Deposit not pending for your loan')
-        check=FiberGateway().verify_invoice(loan['deposit_payment_hash'],loan['amount'],loan['deposit_invoice'])
+        row=outbox.loan_row(body['id']);loan=row.data
+        require(loan.get('lender')==actor and loan['status'] in ('deposit_pending','deposit_verified'),'Deposit not pending for your loan')
+        gateway=FiberGateway();operator=outbox.pinned_node(gateway)
+        check=gateway.verify_invoice(loan['deposit_payment_hash'],loan['amount'],loan['deposit_invoice'])
         if check['paid']:
-            loan.update(status='deposit_verified',deposit_verified_at=now())
-            save('loan',loan)
-        return {'paid':check['paid'],'status':check['status'],'loan':loan}
+            outbox.record_deposit(row,gateway,check,operator)
+        return {'paid':check['paid'],'status':check['status'],'loan':row.data}
     if action=='borrower_invoice':
-        loan=get(body['id'],'loan')
-        require(user['role']=='merchant' and loan['merchant']==actor and loan['status']=='deposit_verified',
-                'Only the borrower may register a receiving invoice for a verified deposit')
-        require(not loan.get('borrower_invoice'), 'A borrower receiving invoice is already registered')
-        invoice=str(body.get('invoice','')).strip()
-        require(invoice.startswith('fibt1'), 'Testnet invoice required')
-        gateway=FiberGateway()
-        parsed=gateway.call('parse_invoice',[invoice])
-        parsed=parsed.get('invoice',parsed)
-        require(gateway.normalized_amount(parsed['amount'])==loan['amount'], 'Borrower invoice amount mismatch')
-        # Payee must not be the operator itself (self-payment is unsupported).
-        attrs=parsed.get('data',{}).get('attrs',[])
-        payees=[a.get('payee_public_key','') for a in attrs if isinstance(a,dict)]
-        require(not any(pk.lstrip('0x')==gateway.pubkey().lstrip('0x') for pk in payees),
-                'Borrower must use a different receiving Fiber wallet')
-        loan['borrower_invoice']=invoice
-        return save('loan',loan)
+        # Borrower explicitly authorizes recipient. The worker automatically
+        # sends after the already verified deposit has been reserved.
+        return outbox.job_data(outbox.request_loan_transfer(user,body,FiberGateway()))
     if action=='disburse':
-        # Lender initiates approved deposit-funded payout to borrower's invoice.
         loan=get(body['id'],'loan')
-        require(loan.get('lender')==actor and loan['status']=='deposit_verified', 'Verified deposit required')
-        require(loan.get('mandate'),'Borrower must approve repayment mandate before funding')
-        invoice=loan.get('borrower_invoice','')
-        require(invoice and invoice==str(body.get('invoice','')).strip(),'Must use borrower-registered invoice')
-        # Parse invoice at trusted operator node and verify exact amount.
-        parsed=FiberGateway().call('parse_invoice',[invoice])
-        parsed=parsed.get('invoice',parsed)
-        require(FiberGateway.normalized_amount(parsed['amount'])==loan['amount'],'Disbursement amount mismatch')
-        result=FiberGateway().send_invoice(invoice)
-        loan.update(status='disbursement_pending',disbursement_invoice=invoice,
-                    disbursement_hash=result['payment_hash'])
-        return save('loan',loan)
+        require(loan.get('lender')==actor,'Not your loan')
+        raise ValueError('Manual sends disabled. Borrower queues a receiver invoice or chooses internal credit.')
     if action=='verify_disbursement':
         loan=get(body['id'],'loan')
         require(loan['merchant']==actor or loan.get('lender')==actor,'Not your loan')
-        require(loan['status']=='disbursement_pending','No disbursement pending')
-        detail=FiberGateway().verify_outgoing(loan['disbursement_hash'])
-        if detail['settled']:
-            loan.update(status='active',fundedAt=now())
-            save('loan',loan)
-        return {'settled':detail['settled'],'status':detail['status'],'loan':loan}
+        job=FiberTransfer.objects.filter(pk=loan.get('transfer_id'),kind='loan_disbursement').first()
+        if job:
+            return {'settled':job.state=='settled','status':job.state,'loan':loan}
+        # Legacy pending payment is read-only; do not resend or rebook deposit.
+        if loan.get('status')=='disbursement_pending' and loan.get('disbursement_hash'):
+            detail=FiberGateway().verify_outgoing(loan['disbursement_hash'])
+            if detail['settled']:
+                loan.update(status='active',fundedAt=now())
+                save('loan',loan)
+            return {'settled':detail['settled'],'status':detail['status'],'loan':loan}
+        return {'settled':loan.get('status') in ('active','repaid'),'status':loan['status'],'loan':loan}
     if action=='payout':
-        # Disabled until an idempotent, authorized withdrawal ledger is implemented.
-        # Calling send_payment under DB transaction risks duplicate external sends.
-        raise ValueError('Legacy invoice-based payouts are disabled in ledger migration mode; withdrawals need a dedicated safe processor')
-        # Operator received sales funds. For any mandated active loan, a percentage is
-        # retained for repayment; the balance can be paid to the merchant invoice.
-        s=get(body['id'],'sale')
-        require(s['merchant']==actor and s.get('paid') and s.get('payment_verification')=='receiver_rpc',
-                'Only trusted settled operator receipts may be paid out')
-        require(not s.get('payout_hash'),'Sale already has an outgoing payout')
-        amount=s['amount']-sum(a['due'] for l in allof('loan') for a in l.get('allocations',[]) if a['sale']==s['id'])
-        require(amount>0,'No payout remainder')
-        invoice=str(body.get('invoice','')).strip()
-        require(invoice.startswith('fibt1'),'Provide an invoice from your merchant wallet')
-        parsed=FiberGateway().call('parse_invoice',[invoice])
-        parsed=parsed.get('invoice',parsed)
-        require(FiberGateway.normalized_amount(parsed['amount'])==amount,'Payout invoice must equal net amount')
-        result=FiberGateway().send_invoice(invoice)
-        s.update(payout_hash=result['payment_hash'],payout_invoice=invoice,payout_status='pending')
-        return save('sale',s)
+        raise ValueError('Use the balance-backed withdrawal endpoint, not the legacy per-sale payout.')
     if action=='verify_payout':
         s=get(body['id'],'sale')
         require(s['merchant']==actor and s.get('payout_hash'),'Merchant payout not pending')
@@ -336,3 +328,4 @@ def allocate_repayments(sale):
         loan['repaid']=loan.get('repaid',0)+due
         if loan['repaid']>=loan['amount']: loan['status']='repaid'
         save('loan',loan)
+

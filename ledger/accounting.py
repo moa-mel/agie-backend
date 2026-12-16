@@ -2,7 +2,7 @@
 
 Every transfer has two opposite signed postings and a unique event key.
 Positive balances in merchant/lender accounts are operator liabilities, NOT
-proof of independent custody or an on-chain payment. No external payouts occur.
+proof of independent custody or an on-chain payment. External payouts are reconciled separately by the Phase 4 outbox.
 """
 from django.db import IntegrityError, transaction
 from django.db.models import Sum
@@ -12,7 +12,7 @@ from .models import LedgerAccount, LedgerPosting, LedgerEvent
 def account_for(owner_type: str, owner_id: str, kind: str):
     if owner_type not in {'operator', 'merchant', 'lender'}:
         raise ValueError('Unsupported account owner')
-    if kind not in {'clearing', 'available', 'repayments', 'deposits'}:
+    if kind not in {'clearing', 'available', 'repayments', 'deposits', 'reserved'}:
         raise ValueError('Unsupported account type')
     account, _ = LedgerAccount.objects.get_or_create(
         owner_type=owner_type, owner_id=owner_id, kind=kind)

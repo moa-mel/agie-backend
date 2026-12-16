@@ -14,6 +14,13 @@ class FiberUnavailable(RuntimeError):
     pass
 
 
+class FiberRPCError(FiberUnavailable):
+    def __init__(self, method, error):
+        self.method = method
+        self.error = error if isinstance(error, dict) else {}
+        super().__init__(f'Fiber {method} rejected the request')
+
+
 class FiberGateway:
     def __init__(self, url=None, token=None):
         self.url = (url or os.getenv('AGIE_OPERATOR_FIBER_RPC', '')).strip()
@@ -32,9 +39,9 @@ class FiberGateway:
             with urllib.request.urlopen(req, timeout=12) as response:
                 result = json.load(response)
         except (URLError, TimeoutError, ValueError) as exc:
-            raise FiberUnavailable(f'Operator Fiber RPC unavailable: {exc}') from exc
+            raise FiberUnavailable('Operator Fiber RPC unavailable') from exc
         if result.get('error'):
-            raise FiberUnavailable(f'Fiber {method} failed: {result["error"]}')
+            raise FiberRPCError(method, result["error"])
         if 'result' not in result:
             raise FiberUnavailable('Malformed Fiber RPC response')
         return result['result']
@@ -78,13 +85,6 @@ class FiberGateway:
         return {'paid': str(data.get('status', '')).lower() == 'paid',
                 'status': data.get('status', 'Unknown')}
 
-    def send_invoice(self, invoice):
-        # This creates an asynchronous payment; verify with get_payment later.
-        data = self.call('send_payment', [{'invoice': invoice}])
-        if not data.get('payment_hash'):
-            raise FiberUnavailable('No payment hash returned from send_payment')
-        return {'payment_hash': data['payment_hash'], 'status': data.get('status', 'Created')}
-
     def verify_outgoing(self, payment_hash):
         data = self.call('get_payment', [{'payment_hash': payment_hash}])
         if data.get('payment_hash', '').lower() != payment_hash.lower():
@@ -92,3 +92,4 @@ class FiberGateway:
         return {'settled': str(data.get('status', '')).lower() == 'success',
                 'status': data.get('status', 'Unknown'),
                 'error': data.get('failed_error')}
+

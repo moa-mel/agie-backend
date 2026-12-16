@@ -8,6 +8,7 @@ from ledger.models import Record
 from ledger.fiber_service import FiberGateway, FiberUnavailable
 from ledger.views import allocate_repayments, now, public_sale, save
 from ledger.accounting import receive_sale
+from ledger.fiber_outbox import lock_finance, check_bound_receive
 
 
 class Command(BaseCommand):
@@ -28,9 +29,11 @@ class Command(BaseCommand):
                 # Verify RPC outside the DB transaction to avoid holding DB locks across network calls.
                 row = Record.objects.get(pk=pk, kind='sale')
                 item = row.data
+                check_bound_receive(gateway,item.get('receiver_pubkey'))
                 result = gateway.verify_invoice(item['payment_hash'], item['amount'], item['invoice'])
                 checked += 1
                 with transaction.atomic():
+                    lock_finance()
                     locked = Record.objects.select_for_update().get(pk=pk, kind='sale')
                     sale = locked.data
                     if sale.get('paid'):
