@@ -1,329 +1,467 @@
-# Agie
+<div align="center">
 
-**Every sale becomes credit.**
+# Agie Backend
 
-Agie is a **full-stack testnet application** for small merchants who need portable, transparent sales records. Customers confirm cash receipts, Fiber users pay testnet invoices, merchants build a disclosed credit indicator, and lenders review merchants and fund testnet advances through a controlled clearing workflow.
+### Verified payments. Transparent sales history. Working capital.
 
-> **Status:** Integrated source code; not production-ready or externally audited. The repository has working application logic for the flows listed below, but **live Fiber settlement, lending and CKB signing were not end-to-end verified in this delivery environment**. Running with real money is not supported. A node must be available for independently verified payment operations. A web page cannot prove payment settlement solely from a user's browser claim.
+![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB)
+![Django](https://img.shields.io/badge/Django-5.2-092E20)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-336791)
+![Fiber](https://img.shields.io/badge/Fiber-CKB_Testnet-166534)
 
-This is original Agie code, **not a copy of Veriga**. Veriga informed the product structure and feature checklist. Agie uses **Fiber + CKB**, not Veriga's QIE smart contracts.
+Django REST API, transaction ledger, Fiber payment reconciliation, CKB receipt anchoring and loan servicing for the Agie testnet application.
 
-## Contents
+**[Main project](https://github.com/moa-mel/agie)** · **[Frontend](https://github.com/moa-mel/agie-frontend)** · **[Run locally](#getting-started)**
 
-1. [Problem and proposed solution](#1-problem-and-proposed-solution)
-2. [What the repository includes](#2-what-the-repository-includes)
-3. [Full user flow](#3-full-user-flow)
-4. [System architecture](#4-system-architecture)
-5. [Run locally](#5-run-locally)
-6. [Run testnet Fiber settlement](#6-run-testnet-fiber-settlement)
-7. [Lending and automatic deductions](#7-lending-and-automatic-deductions)
-8. [CKB receipt proofs](#8-ckb-receipt-proofs)
-9. [Tests and acceptance checklist](#9-tests-and-acceptance-checklist)
-10. [Limitations and security](#10-limitations-and-security)
-11. [Roadmap and useful links](#11-roadmap-and-useful-links)
+</div>
 
 ---
 
-## 1. Problem and proposed solution
+## Overview
 
-Many small shops sell every day but have no reliable, shareable trading history. Cash transactions are particularly difficult to evaluate. Agie helps merchants track sales without pretending that all sales are equally verifiable:
+Agie helps merchants build verifiable sales histories and request working-capital loans based on settled Fiber payments. The backend is responsible for authorization, payment verification, accounting, loan eligibility, repayment allocation and receipt anchoring.
 
-- **Cash:** merchants create receipts, customers sign them. These are customer attestations, *not independently settled funds*.
-- **Fiber:** customers pay invoice-bound sales over the Fiber Network. A trusted receiving node must independently report **Paid** before a sale is settled.
-- **CKB:** customer-signed receipt commitments can be broadcast by a wallet as transaction output data and verified against a committed transaction.
-- **Credit:** an explainable activity indicator shows confirmed receipts, verified settlements and distinct customer participation. **Cash never increases the borrowing limit.**
-- **Working capital:** lenders can approve requests and make testnet deposits. The operator verifies the deposit, transfers to a borrower invoice and checks that disbursement settled.
-- **Repayments:** with a borrower-approved mandate, an agreed percentage of subsequent Fiber sales **received by the operator** is retained as a loan repayment. The rest is released to the merchant via a separately verified Fiber payout.
+Agie operates dedicated self-hosted Fiber testnet nodes through private JSON-RPC. Users interact with the frontend using workspace credentials rather than handling node keys or using a mandatory third-party wallet login.
 
-**Note:** The clearing/retention flow is *custodial*, not atomic smart-contract splitting. It requires a trusted operator wallet and liquidity. This is a **testnet example**, not a safe design for unaudited real money.
+> **Status:** Functional testnet MVP. The project has demonstrated managed customer payments, lender funding, a fully repaid 5 CKB loan, merchant and lender withdrawals, and CKB transaction commitments on the local testnet. This is an operator-managed clearing prototype, not a mainnet-ready custody or lending service.
 
-## 2. What the repository includes
+For market research, team details, product roadmap and the hackathon submission, visit the [main Agie repository](https://github.com/moa-mel/agie).
 
-| Feature | Code included | Production-ready? |
-|---|---|---|
-| Merchant/lender registration | Yes, token-based | No, no hardened auth |
-| Cash receipt creation | Yes | No |
-| Customer signing | Yes, persistent browser P-256 key in IndexedDB | No real-world identity/KYC |
-| QR receipts | Yes | UX testing needed |
-| Fiber browser wallet | Yes, `@fiber-pay/react` | Live channel testing needed |
-| Fiber sale invoice | Yes, node-verified operator invoice | Operator node required |
-| Independent Fiber settlement | Yes, `get_invoice` receiver-side status and amount/hash/address checks | Must live-test |
-| CKB receipt commitment | Yes, deterministic hash and read verification | User wallet signs transaction externally |
-| CKB broadcast | Accepts wallet-signed transaction and submits | Wallet transaction builder not included |
-| Transparent score | Yes | Prototype, not regulated |
-| Public profile | Yes | Prototype |
-| Working-capital applications | Yes, with verified-volume cap | Prototype |
-| Lender approval | Yes | Prototype |
-| Lender deposit | Yes, Fiber operator invoice | Testnet operator required |
-| Loan disbursement | Yes, borrower-registered invoice, outgoing payment with status verification | Testnet operator required |
-| Automatic repayment retention | Yes, 1–30% authorized from subsequently settled operator invoices | Custodial; not on-chain atomic |
-| Merchant net payouts | Yes, separate outgoing Fiber payment and settlement check | Testnet operator required |
-| Statements and posters | CSV statements, printable QR shop poster | Prototype |
-| Multi-screen design | Landing, onboarding, try, merchant, lender, sell, profile, capital | Visual QA needed |
+## Core capabilities
 
-## 3. Full user flow
+- Workspace registration, role authorization and recovery with hashed secrets.
+- Merchant cash and Fiber sales, invoice-specific receiver verification and customer receipt signatures.
+- Transparent credit/trust indicators, borrowing limits and loan eligibility checks.
+- Separate backed managed testnet allotments for customer payments and lender deposits.
+- Durable incoming/outgoing reconciliation, reservations, ledger postings and payment state.
+- Borrower-authorized repayment deductions from subsequent settled sales.
+- Internal loan credit or externally verified Fiber disbursements.
+- Merchant withdrawals, lender repayment withdrawals and properly tracked pending transfers.
+- Authenticated CCC relayer requests and independent CKB transaction commitment verification.
 
-```text
-Merchant opens shop
-       |
-       v
-Cash or Fiber sale created
-       |
-       +-- Cash ----------------> Customer scans receipt QR, signs
-       |                                     |
-       +-- Fiber --> Operator invoice --> Customer pays from second wallet
-                                             |
-                                   Receiver checks Paid on its own node
-                                             |
-                                     Customer signs receipt
-                                             |
-                                   CKB receipt commitment (optional)
-                                             |
-                                    Public merchant profile
-                                             |
-                              Credit indicator and borrowing limit
-                                             |
-                          Merchant applies --> Lender approves
-                                             |
-                              Merchant authorizes repayment mandate
-                                             |
-                              Lender pays operator deposit invoice
-                                             |
-                              Operator verifies deposit settled
-                                             |
-                              Borrower creates disbursement invoice
-                                             |
-                              Operator sends and verifies disbursement
-                                             |
-                           Future Fiber sale settles at operator wallet
-                                             |
-                         Mandate retains agreed % against loan balance
-                                             |
-                    Merchant supplies net-payout invoice -> payout verified
-```
-
-## 4. System architecture
+## System architecture
 
 ```mermaid
 flowchart TB
-    M[Merchant / lender / customer UI<br/>Next.js + TypeScript + Tailwind] --> API[Django REST API]
-    API --> PG[(PostgreSQL)]
-    M --> BW[Browser Fiber wallet<br/>@fiber-pay/react]
-    BW -->|pay invoice| FN[Fiber Network]
-    API -->|private RPC| ON[Operator Fiber Node / funded testnet clearing wallet]
-    FN --> ON
-    API -->|verify chain transaction| CKB[CKB Pudge RPC]
-    API -->|hash and state| PG
-    ON -->|send disbursement / payouts| FN
+    U["Next.js frontend"] -->|"JSON POST + bearer token"| API["Django REST API"]
+    API -->|"Business logic and authorizations"| DB[("PostgreSQL: records, ledger and outbox")]
+
+    subgraph PROCESSING["Private background processing"]
+        W["Single receipt and reconciliation worker"]
+        R["Separate CCC relayer"]
+        S[("SQLite signed transaction journal")]
+        W -->|Authenticated anchor request| R
+        R -->|Persist signed transaction| S
+    end
+
+    W <-->|Claim jobs, update state and reconcile| DB
+
+    subgraph NETWORKS["Fiber and CKB testnet"]
+        M["Managed payer FNN: 8237"]
+        O["Operator FNN: 8227"]
+        EXT["External Fiber recipient wallet"]
+        C["CKB testnet RPC"]
+        M <-->|Funded Fiber channel| O
+        O -->|Withdrawals and disbursements| EXT
+    end
+
+    API -->|Create and inspect invoices| O
+    W -->|Send and verify payer payments| M
+    W -->|Verify receiver and outgoing payments| O
+    R -->|Sign and broadcast CKB transaction| C
+    W -->|Independently verify commitment| C
+
+    classDef service fill:#E6F4ED,stroke:#1E6248,color:#18362E
+    classDef storage fill:#E8F0F9,stroke:#315885,color:#18362E
+    classDef network fill:#FFF4DA,stroke:#926017,color:#18362E
+    class U,API,W,R service
+    class DB,S storage
+    class M,O,EXT,C network
 ```
 
-**Why a server-controlled Fiber node?** A private receiver node can query its own `get_invoice` and verify settlement. A merchant-controlled browser node can create invoices but its self-reported status is not independent evidence of payment for lender credit. A trusted operator node is *not* a public/shared hackathon LSP; run your own, local or hosted.
+The backend must share the same PostgreSQL database between its web process and receipt worker. The relayer and Fiber node data stores must remain persistent. The relayer is a separate Node.js/CCC service from Phase 3; its source is not contained in this backend repository. Obtain that component separately from the working Agie development setup.
 
-## 5. Run locally
+## Project structure
 
-Requirements: **Node.js 22+, Python 3.11+, Docker + Compose**.
-
-### Start PostgreSQL
-
-```bash
-cd agie-stack
-docker compose up -d db
+```text
+agie-backend/
+├── manage.py
+├── settings.py
+├── urls.py
+├── requirements.txt
+├── ledger/
+│   ├── models.py
+│   ├── views.py
+│   ├── security.py
+│   ├── accounting.py
+│   ├── fiber_service.py
+│   ├── fiber_outbox.py
+│   ├── managed_payments.py
+│   ├── ckb_service.py
+│   ├── receipt_anchors.py
+│   ├── relayer_client.py
+│   ├── migrations/
+│   ├── management/
+│   │   └── commands/
+│   ├── tests.py
+│   ├── tests_accounting.py
+│   ├── tests_phase4.py
+│   └── tests_relayer.py
+├── tests/
+└── README.md
 ```
 
-### Configure Django
+| Module | Responsibility |
+|---|---|
+| `views.py` | Role-specific API actions, sales, receipts, eligibility and loans |
+| `models.py` | Persistent application records, accounting tables, transfers, deposits and managed payments |
+| `security.py` | Workspace access and recovery token management |
+| `accounting.py` | Ledger accounts, postings, balances and reconciliation |
+| `fiber_service.py` | Private Fiber RPC adapter and invoice/payment verification |
+| `fiber_outbox.py` | Outgoing transfer reservation, dispatch, reconciliation and node binding |
+| `managed_payments.py` | Backed customer/lender allotments and managed payment lifecycle |
+| `ckb_service.py` | CKB RPC and deterministic receipt commitment verification |
+| `receipt_anchors.py`, `relayer_client.py` | Receipt eligibility, anchor state and authenticated relayer integration |
+| `management/commands/` | Jobs, audits, node binding and operator actions |
+
+## Technology stack
+
+| Technology | Purpose |
+|---|---|
+| Python 3.11+ | Backend runtime |
+| Django 5.2 | Application and ORM |
+| Django REST Framework 3.16 | JSON API |
+| PostgreSQL / psycopg | Transactional ledger, state and outbox |
+| Cryptography | Customer P-256 signature verification |
+| python-dotenv / dj-database-url | Server configuration |
+| Fiber Network Node (FNN) | Testnet invoices, payment and settlement |
+| Node.js / CCC SDK (separate service) | CKB transaction building and signing |
+
+## Getting started
+
+### 1. Install dependencies
 
 ```bash
-cd backend
+git clone https://github.com/moa-mel/agie-backend.git
+cd agie-backend
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env
+python -m pip install -r requirements.txt
+```
+
+Use PostgreSQL. The managed payer binding and backed credit grant commands explicitly require PostgreSQL, and finance flows depend on transactional locking.
+
+### 2. Configure environment variables
+
+Create a private `.env` in the same directory as `manage.py`. Replace the example values with your own testnet configuration:
+
+```env
+# Django / PostgreSQL
+SECRET_KEY=replace_with_a_strong_random_secret
+DATABASE_URL=postgresql://USER:PASSWORD@HOST:5432/DBNAME
+
+# CKB testnet verification and separate CCC relayer
+CKB_RPC=https://testnet.ckbapp.dev/
+AGIE_RELAYER_URL=http://127.0.0.1:8787
+AGIE_RELAYER_TOKEN=replace_with_same_private_relayer_token
+
+# Dedicated operator Fiber node
+AGIE_OPERATOR_FIBER_RPC=http://127.0.0.1:8227
+AGIE_OPERATOR_FIBER_AUTH=
+AGIE_FIBER_OPERATOR_PUBKEY=replace_with_operator_node_pubkey
+
+# Distinct, funded managed payer Fiber node
+AGIE_MANAGED_PAYER_RPC=http://127.0.0.1:8237
+AGIE_MANAGED_PAYER_AUTH=
+AGIE_MANAGED_PAYER_PUBKEY=replace_with_payer_node_pubkey
+
+# Keep sends disabled until identity binding and liquidity checks pass
+AGIE_FIBER_TRANSFERS_ENABLED=0
+AGIE_MANAGED_PAYMENTS_ENABLED=0
+
+# Optional spending and fee bounds, integer shannons
+AGIE_FIBER_MAX_FEE_SHANNONS=1000000
+AGIE_MANAGED_MAX_TOTAL_SHANNONS=10000000000
+AGIE_MANAGED_FEE_BUFFER_SHANNONS=10000000
+```
+
+Do not commit this file. If using a hosted database such as Supabase, follow the provider's connection and TLS requirements. The current settings use `conn_max_age=0` to avoid keeping database sessions open between requests.
+
+The CKB signing private key belongs only to the separately configured relayer, not Django. Keep RPC URLs and credentials server-side. The optional RPC authorization values depend on how the nodes are configured.
+
+### 3. Migrate the database
+
+```bash
 python manage.py migrate
 python manage.py check
+```
+
+### 4. Start the local API
+
+```bash
 python manage.py runserver
 ```
 
-Backend: `http://localhost:8000/api/`.
+The development API is available at `http://localhost:8000/api/<action>/`. The frontend uses `http://localhost:3000`.
 
-### Start Next.js
+## Fiber and CKB integration
 
-Open another terminal:
+### Dedicated Fiber nodes
 
-```bash
-cd agie-stack/frontend
-npm install
-cp .env.example .env.local
-npm run dev
-```
+The application uses two distinct private Fiber testnet nodes:
 
-UI: `http://localhost:3000`.
+| Node | RPC port | Responsibility |
+|---|---:|---|
+| Operator | 8227 | Create merchant sale and lender deposit invoices; verify incoming settlement; send authorized external withdrawals and disbursements |
+| Managed payer | 8237 | Send authorized customer payments and lender funding using backed testnet allotments |
 
-Alternatively run all three services with Docker once `.env` exists:
+Install and run compatible Fiber Network Node binaries using the [official Fiber repository](https://github.com/nervosnetwork/fiber). The tested setup used FNN v0.9.0. Fund the managed payer with testnet CKB, establish a usable direct channel to the operator and ensure sufficient directional liquidity. The operator needs outbound liquidity for external payouts. A separate receiving wallet/node supplies fresh receiving invoices during withdrawal tests.
 
-```bash
-docker compose up --build
-```
-
-The `.env` is read by Django via `python-dotenv`. Keep it private. Do not use default secrets outside local development.
-
-### Main pages
-
-- `/` landing
-- `/how-it-works` product explainer
-- `/try` guided tour
-- `/onboard` merchant/lender registration
-- `/dashboard` business history and score
-- `/dashboard/sell` new sale, QR and trusted Fiber invoice
-- `/receipt/[id]` customer review, Fiber payment and co-signature
-- `/m/[id]` public merchant profile
-- `/dashboard/capital` borrowing, lender deposit, disbursement and repayment
-- `/dashboard/statements` CSV export
-- `/dashboard/poster` printable shop profile QR
-- `/fiber` browser wallet testing workbench
-
-## 6. Run testnet Fiber settlement
-
-The default **standalone wallet** needs no operator RPC. To **verify** payment and implement real testnet funding/payout, however, an independently controlled receiving node is required.
-
-1. Start a Fiber **testnet** node using the [official native node instructions](https://www.fiber.world/docs/quick-start/run-a-node/rust). Provide testnet CKB, channels and usable routing/liquidity. There is no automatically provided public LSP.
-2. In `backend/.env`, set `AGIE_OPERATOR_FIBER_RPC=http://127.0.0.1:8227` **only when that URL really points to your private operator node**. If Django runs in Docker, `127.0.0.1` is *inside the container*; use a reachable private service address instead.
-3. If you use an authenticated reverse proxy, set `AGIE_OPERATOR_FIBER_AUTH`. Keep credentials and RPC admin ports server-side; never put them in `NEXT_PUBLIC_*` variables.
-4. Restart Django. Create a merchant and record a **Fiber** sale. Click **Create secure Fiber invoice** in Sell. The server creates an invoice bound to the sale amount and stores the invoice/payment hash.
-5. From a **different** funded browser Fiber wallet, pay the invoice. Self-payments are not supported by default.
-6. As the merchant, click **Verify receiver settlement**. Only a `Paid` response from the operator node, with matching hash/amount/invoice, marks the receipt settled. The merchant can then ask the customer to co-sign.
-7. On public merchant profile, settled Fiber volume is distinct from cash attestations.
-
-### Browser-only option
-
-The legacy `MerchantSaleInvoice` component remains for experimentation with a merchant-owned browser invoice. Its invoice cannot be independently verified by the operator and **does not** increase borrowing eligibility. Do not treat browser-returned success as an accounting settlement.
-
-## 7. Lending and automatic deductions
-
-1. Merchant accumulates *real receiver-verified* Fiber sales.
-2. The eligibility cap is `min(verified Fiber volume / 3, 10 CKB)` in shannons (the cap is a demo parameter, not an affordability assessment).
-3. Merchant requests a loan within the cap.
-4. Lender approves it.
-5. Merchant authorizes a 1–30% repayment rate (default 10%).
-6. Lender creates and pays the operator's unique deposit invoice. Backend verifies the incoming invoice is `Paid`.
-7. Borrower creates a **borrower-controlled** Fiber invoice for the loan amount. The lender triggers disbursement from the operator node, and backend verifies `get_payment.status == Success`.
-8. Subsequent **operator-received** Fiber sales automatically retain the authorized percentage and decrement loan balance, once per sale. Funds have already reached the operator wallet.
-9. Merchant creates a separate invoice for the remainder. The operator pays it and independently verifies payout status.
-10. When retained repayments equal principal, loan state becomes `repaid`.
-
-**Critical risk:** The operator controls the clearing wallet. This example does **not** implement decentralized lender-vault contracts, insolvency protections, fee accounting, institutional custody controls, borrower collection rights or an atomic split that directly pays two recipients. Never use production capital with this MVP.
-
-## 8. CKB receipt proofs
-
-A customer-signed receipt produces a deterministic SHA-256 commitment through `backend/ledger/ckb_service.py`. Merchant requests `/api/anchor/` with receipt ID, receives commitment. Their **CKB wallet must create and sign a transaction** that includes that exact 32-byte commitment in one `outputs_data` cell. The endpoint can broadcast a fully signed transaction (`signed_transaction`) and later verify committed inclusion (`tx` or previously returned hash) against the configured CKB node. It never signs with a hardcoded private key, and **uncommitted transactions are not counted as anchored**.
-
-This signing step is still external. The repository does not ship a complete wallet transaction builder/fee-selection flow. This is a material remaining integration, not a hidden mocked success.
-
-## 9. Tests and acceptance checklist
-
-No-node tests:
+Check the configured node identities, peers and channels:
 
 ```bash
-cd backend
-python -m unittest discover -s tests -v
-python manage.py test ledger
+curl -sS http://127.0.0.1:8227 \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"node_info","params":[]}'
+
+curl -sS http://127.0.0.1:8237 \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"list_channels","params":[{}]}'
 ```
 
-Frontend checks (after npm installation):
+These examples assume loopback RPCs without additional authentication. Adapt privately when the RPC requires configured authorization. Verify chain, expected distinct pubkeys and ChannelReady status. Do not point a live ledger at replacement node identities or open duplicate channels.
+
+### Bind and audit
+
+With transfer flags disabled and the correct nodes configured:
 
 ```bash
-cd frontend
-npm run typecheck
-npm run build
+python manage.py bind_fiber_operator
+python manage.py bind_managed_payer
+python manage.py audit_fiber_ledger
+python manage.py audit_managed_payer
 ```
 
-We ran `python -m unittest discover -s tests -v` successfully here (seven isolated tests covering invoice integrity and outgoing payment state) and Python syntax checks. **The Django test suite, frontend build and live Fiber/CKB payment tests have not been executed in the delivery environment** because the runtime cannot download dependencies or access testnet infrastructure.
+Do not enable new sends unless the audits and direct node checks confirm funded capacity, valid node bindings and no blocking unresolved conditions. Enable the intended testnet flows with:
 
-### Live acceptance tests still required
-
-- Open a funded channel between two different wallets.
-- Customer pays operator invoice; operator reports `Paid`.
-- Wrong amount, duplicate invoice, unverified browser payment all fail validation.
-- Customer co-signs cash and paid Fiber receipts; incorrect signatures are rejected.
-- Merchant signs/broadcasts CKB proof; only committed matching proof is marked anchored.
-- Lender deposit is settled and attributed to the correct loan.
-- Loan disbursement reaches the borrower's wallet and is independently marked `Success`.
-- Authorized next-sale deduction is retained exactly once, verified remainder reaches merchant.
-- Loan closes only after retained repayments reach principal; failure routes reconcile safely.
-
-## 10. Limitations and security
-
-- **No production-grade authentication:** development bearer tokens are stored in browser local storage. Add real auth, customer identity and RBAC.
-- **Customer identity:** IndexedDB retains non-exportable P-256 keys per browser; these prove only that the same browser key signed. They do not establish a customer's real-world identity or prevent collusion.
-- **Cash evidence:** co-signing does not prove a cash transfer. Cash never increases borrowing eligibility.
-- **Fiber infrastructure:** private node with correct testnet protocol version, funded channels, liquidity, routed peers and secure RPC access is required. The node must remain online during invoice settlement and payout checks.
-- **Not atomic:** operator-based retention/payout is a trusted custodial flow. Funds may temporarily be in operator custody; failures need operational reconciliation.
-- **CKB anchoring:** signed-transaction creation/fee selection remains external. The server only submits completed signed transactions and verifies committed data.
-- **Security hardening required:** add robust user identity, anti-fraud/AML/KYB, secure key custody, invoice expiry checks, ledger accounting, reconciliation, webhook authentication where applicable, idempotency for all outbound payments, retry/recovery logic, concurrency and stress tests, monitoring, refund/dispute workflows, privacy consent, backup and external audits.
-- **Credit model:** illustrative score only. No legitimate lending should be approved without affordability, legal/regulatory and fair-lending checks.
-- **Licensing:** do not launch custodial payments or lending without checking local requirements.
-
-## 11. Roadmap and useful links
-
-- [x] Landing, onboarding, merchant dashboard, Sell, receipt and public profile
-- [x] Django REST Framework and PostgreSQL
-- [x] Browser Fiber wallet / testnet payer
-- [x] Trusted operator invoice generation and verification logic
-- [x] Lender deposits, outgoing payment orchestration and status verification logic
-- [x] Borrower-authorized automatic deduction from operator-received sales
-- [x] CSV statements, printable QR poster, persistent browser signing identity
-- [ ] Successfully run full live demo with multiple funded Fiber wallets and channels
-- [ ] Integrate native CKB wallet transaction builder for automatic anchor submission
-- [ ] Replace custodial clearing with audited escrow or programmable settlement design
-- [ ] Security audit, KYC/KYB, affordability, compliance and anti-fraud validation
-- [ ] Verified production deployment, uptime monitoring, professional onboarding and market pilot
-
-Documentation: [Fiber Network](https://www.fiber.world/docs) · [Fiber invoice RPC](https://www.fiber.world/docs/concept/payments/invoice-guide) · [CKB documentation](https://docs.nervos.org/) · [Django REST Framework](https://www.django-rest-framework.org/) · [Veriga product reference](https://veriga.xyz/)
-
-### License
-
-No reuse license is granted by this README. Choose a license before publishing.
-
-
- Agie: Phase 2 backend implementation patch (testnet only)
-
-**Implements:** normalized append-only two-sided ledger postings, idempotent verified-sale credits, retained lender repayment postings, balances API, a polling settlement worker, CKB pending-confirmation checker, and a **private relayer submission interface**. **Does not implement:** a CKB signer/transaction builder or production-grade on-chain anchoring, external withdrawal settlement, full loan custody/disbursement model, or real Fiber testnet deployment. The backend still uses existing JSON `Record` objects for merchants, sales, and loans, and its legacy loan disbursement route still requires a recipient's Fiber invoice. No claim of completed end-to-end integration is made.
-
-## Install into backend
-
-1. Backup/commit your working code first. Extract the archive into a temporary folder.
-2. Copy all files under `ledger/` into the existing backend `ledger/` folder. **Replace** `ledger/models.py` but **retain** original `ledger/migrations/0001_initial.py` (this archive only includes migration 0002).
-3. Copy `apply_backend.py` into the backend root and execute `python apply_backend.py` **once**. It checks the exact expected source text in `ledger/views.py` and exits without touching the file if the source differs. It also adds `dj-database-url` to `requirements.txt` if absent.
-4. Install requirements; run `python manage.py check`, `python manage.py makemigrations --check --dry-run`, then `python manage.py migrate`.
-5. Run `python manage.py test ledger.tests ledger.tests_accounting ledger.tests_relayer`.
-6. Configure `AGIE_OPERATOR_FIBER_RPC` pointing to an independently deployed operator testnet node. Set `AGIE_OPERATOR_FIBER_AUTH` if your private RPC gateway uses Bearer authentication. **Never publish RPC port or any secrets to the browser.**
-7. Run `python manage.py reconcile_fiber --limit 100` periodically through your scheduler, and `python manage.py check_ckb_anchors` to confirm pending on-chain receipts. Do not run two reconciler instances without a serialization/single-leader arrangement; database locks cover each sale but no distributed lease is included.
-8. Optional: `python manage.py submit_ckb_anchors --limit 25` requires a **separately built, deployed, authenticated** signing relayer at `AGIE_RELAYER_URL` and token `AGIE_RELAYER_TOKEN`. The relayer must return `{ "tx_hash": "0x..." }` after signing and broadcasting a transaction embedding the **exact** `outputs_data` commitment. Do NOT expose an unauthenticated signing endpoint. The command does not sign, and transaction submission is not confirmation.
-
-## New API
-
-`POST /api/balance/`, `Authorization: Bearer <merchant-or-lender-token>`, JSON `{}`.
-
-Merchants receive `available_shannons`; lenders receive `retained_repayments_shannons`. These are internal testnet accounting entries, **not** a withdrawal guarantee or evidence of a lender having received funds. Only operator-verified Fiber sale receipts enter merchant available balances. Loan allocations move available merchant liabilities into lender repayment liabilities. Ledger transfer pairs sum to zero, keyed uniquely by sale or loan/sale to prevent duplicate credits/allocations.
-
-## Critical limitations and upgrade path
-
-- Existing data **is not backfilled** into the new ledger. Treat balances as accounting entries from the migration point onwards; preserve old records. Do not run a blind backfill on historical sales that may already have been paid out.
-- New ledger integration **intentionally disables the legacy `/api/payout/` route** because sending a non-idempotent external payment while holding a DB transaction can double-send on retries. Your legacy `SalePayout` frontend may show an error until replaced. Implement a durable withdrawal intent, reserve funds, require merchant authorization, use unique payment intents, and reconcile outgoing network payments before enabling withdrawals.
-- Existing disbursement remains the original operator-to-borrower-invoice route, not walletless disbursement, and does not create a proper loan principal ledger credit. This patch does not assert the loan lifecycle is complete.
-- The original `/api/payment/` still makes an RPC under `transaction.atomic`; production-grade deployment should use a proper fetch-then-locked-commit service. The new management command uses that pattern for pending invoices.
-- The relayer client alone cannot anchor receipts; it deliberately fails closed when relayer service is not configured. Running a signed sponsor transaction requires a separately secured CKB signing implementation and live testnet verification.
-- The existing merchant registration uses bearer token storage and no recovery; production-grade authentication, account recovery, audit trails, business identity, compliance and financial security review are outstanding.
-- Never enable mainnet custody using this patch. Test thoroughly with funded independent testnet Fiber nodes, channel liquidity, real CKB transactions and failure injection.
-
-## Run under version control
-
-```sh
-python3 apply_backend.py
-python3 -m pip install -r requirements.txt
-python3 manage.py check
-python3 manage.py makemigrations --check --dry-run
-python3 manage.py migrate
-python3 manage.py test ledger.tests ledger.tests_accounting ledger.tests_relayer
-python3 manage.py reconcile_fiber --limit 100
-python3 manage.py check_ckb_anchors
+```env
+AGIE_FIBER_TRANSFERS_ENABLED=1
+AGIE_MANAGED_PAYMENTS_ENABLED=1
 ```
+
+Restart affected API/worker processes after changing configuration.
+
+### Provision managed testnet spending
+
+New customers and lenders have zero managed spending balance. An operator can grant a backed allotment after checking liquidity:
+
+```bash
+python manage.py grant_managed_credit WORKSPACE_ID 1000000000 \
+  --reference demo-allotment-001
+```
+
+Here, 1,000,000,000 shannons = 10 CKB. Replace the workspace ID and use a unique reference; existing grants are reference-bound. This creates an internal allocation against the dedicated funded payer's capacity, not new testnet CKB or a personal wallet.
+
+### CKB relayer
+
+Start the separate CCC relayer on `127.0.0.1:8787` using the working Phase 3 implementation, Node.js 24+, its own `.env`, persistent SQLite store and funded testnet signing account. Use the same relayer token in Django and the relayer. Django sends receipt-anchor requests and independently checks a committed transaction for the exact expected output-data commitment. Submitting an anchor does not mean it has committed.
+
+## Payment and receipt workflow
+
+```mermaid
+flowchart TD
+    S(["START: Merchant creates Fiber sale"]) --> A["Django creates exact operator invoice"]
+    A --> B["Persist sale ID, amount, invoice and payment hash"]
+    B --> C["Customer authorizes managed payment"]
+    C --> D["Reserve backed spending and queue job"]
+    D --> E["Worker sends through managed payer"]
+    E --> F{"Payer success and receiver Paid verified?"}
+    F -->|No or uncertain| G["Hold unresolved reservation; reconcile first"]
+    G -.->|Check status| F
+    F -->|Yes| H["Settle sale and update merchant ledger"]
+    H --> I["Allocate repayment against active loans"]
+    I --> J["Customer signs receipt commitment"]
+    J --> K["Submit commitment to CCC relayer"]
+    K --> L{"CKB transaction committed with expected data?"}
+    L -->|No| M["Keep anchor pending"]
+    M -.->|Check status| L
+    L -->|Yes| N(["END: Verified receipt anchor"])
+
+    classDef terminal fill:#1E6248,stroke:#164C37,color:#FFFFFF
+    classDef decision fill:#FFF4DA,stroke:#926017,color:#18362E
+    classDef process fill:#E6F4ED,stroke:#1E6248,color:#18362E
+    class S,N terminal
+    class F,L decision
+    class A,B,C,D,E,G,H,I,J,K,M process
+```
+
+This describes the successful managed purchase path and its pending/uncertain branches. The implementation also handles terminal failure and unsent cancellation according to job state. Cash receipts may be signed and anchored but must not increase verified Fiber volume or borrowing eligibility.
+
+## API reference
+
+All current actions are mounted at `POST /api/<action>/`. Most workspace actions require the application's bearer credential:
+
+```http
+Content-Type: application/json
+Authorization: Bearer YOUR_WORKSPACE_TOKEN
+```
+
+Register/recover and public receipt/profile reads use the appropriate body and do not require a previously issued bearer credential. Confirmation of a managed payment requires the authenticated paying customer and settled job. These are action groups, not an exhaustive request schema; see `ledger/views.py` and the [frontend API client](https://github.com/moa-mel/agie-frontend/blob/main/lib/api.ts) for concrete integration.
+
+| Category | Actions |
+|---|---|
+| Workspace | `register`, `recover`, `recovery_setup`, `dashboard`, `profile` |
+| Sales & verification | `sale`, `checkout`, `receipt`, `confirm`, `payment`, `anchor` |
+| Customer payments | `customer_dashboard`, `save_purchase`, `managed_balance`, `managed_pay`, `cancel_managed` |
+| Financing | `loan`, `approve`, `mandate`, `funding_invoice`, `managed_fund`, `verify_deposit` |
+| Loan servicing | `loan_credit`, `borrower_invoice`, `disburse`, `verify_disbursement`, `loan_refund` |
+| Funds | `balance`, `transfers`, `withdraw`, `cancel_transfer`, `statement` |
+
+### Example: create a workspace
+
+```bash
+curl -X POST http://localhost:8000/api/register/ \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Demo merchant","role":"merchant"}'
+```
+
+The API returns a workspace ID, name, role, token and recovery code. Store the credentials privately. Registration does not fund any wallet or grant managed spending.
+
+### Example: record a Fiber sale
+
+```bash
+curl -X POST http://localhost:8000/api/sale/ \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer YOUR_MERCHANT_TOKEN" \
+  -d '{"method":"fiber","amount":700000000,"description":"Grocery purchase"}'
+```
+
+Amounts use integer shannons (100,000,000 shannons = 1 CKB). Follow the separate `checkout` action to create an invoice for the recorded sale. A sale record by itself is not a settled payment. With the operator node bound and configured, use the returned sale ID:
+
+```bash
+curl -X POST http://localhost:8000/api/checkout/ \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer YOUR_MERCHANT_TOKEN" \
+  -d '{"id":"YOUR_SALE_ID"}'
+```
+
+The returned invoice is associated with the sale. Only subsequent independent settlement verification updates the sale as paid.
+
+## Working-capital policy
+
+The current implementation separates the illustrative activity score from borrowing eligibility. The activity score uses capped contributions from anchored receipts, customer keys and active trading days. The demo's base borrowing cap is the lower of one-third of settled Fiber sale volume and 10 CKB, subject to existing loan exposure. Confirmed cash receipts never contribute to the Fiber borrowing cap.
+
+A loan requires lender approval, a borrower-authorized repayment rate and verified funding. A designated portion of each subsequent settled Fiber sale reduces outstanding principal until fully repaid. The retained allocation becomes a lender ledger balance; the merchant receives the remaining sale allocation. These are internal accounting entries backed by operator-managed testnet funds, not atomic smart-contract splits.
+
+## Automatic background jobs
+
+Run **one** combined worker, separately from Django's API server:
+
+```bash
+python manage.py run_receipt_worker --interval 15
+```
+
+The worker runs the following six commands sequentially, closes old database connections and sleeps between cycles. It catches individual command errors so remaining tasks can continue.
+
+```mermaid
+flowchart TD
+    S(["START: Receipt worker"]) --> A["process_managed_payments"]
+    A --> B["reconcile_fiber"]
+    B --> C["reconcile_loan_deposits"]
+    C --> D["process_fiber_transfers"]
+    D --> E["check_ckb_anchors"]
+    E --> F["submit_ckb_anchors"]
+    F --> G["Wait 15 seconds after cycle"]
+    G -->|Repeat| A
+```
+
+| Job | Responsibility |
+|---|---|
+| `process_managed_payments` | Dispatch and reconcile customer purchases and managed lender funding |
+| `reconcile_fiber` | Verify incoming sale invoices and apply settlement/repayments |
+| `reconcile_loan_deposits` | Verify funding deposits |
+| `process_fiber_transfers` | Dispatch and reconcile authorized external transfers |
+| `check_ckb_anchors` | Independently verify committed CKB receipt transactions |
+| `submit_ckb_anchors` | Submit eligible commitments to the private relayer |
+
+The relayer has its own independent reconciliation loop. The Django web server does not start these jobs automatically; deploy the worker as a separate supervised process. Do not start a second worker against the same financial ledger or schedule all six commands independently while it is running.
+
+### Diagnostic commands
+
+```bash
+python manage.py audit_fiber_ledger
+python manage.py audit_managed_payer
+python manage.py check_ckb_anchors
+```
+
+Use manual processing commands only when the supervised worker is stopped. Investigate unknown payments before retrying any external send.
+
+## Testing
+
+```bash
+python manage.py check
+python manage.py test --keepdb
+```
+
+Use a disposable PostgreSQL test database and ensure test credentials never point to real funds or a live payment service. The code includes accounting, transfer, relayer and core tests. Passing unit tests does not establish live network settlement or production security.
+
+Observed local integration example: a 30 CKB sale produced borrowing eligibility, a 5 CKB loan became active, repayments of 0.7 and 4.3 CKB closed the loan, and merchant/lender withdrawals of 5 and 1 CKB respectively were marked verified paid. CKB relayer records were committed on testnet. See the [project overview](https://github.com/moa-mel/agie) for the evidence and remaining acceptance checks.
+
+## Deployment
+
+For an always-on testnet demo, run the Django API, a dedicated receipt worker, separate CCC relayer, and both Fiber nodes as supervised services. Use persistent PostgreSQL and retain the relayer SQLite journal plus the two FNN node data directories. The frontend can use a same-origin HTTPS reverse proxy or a separately configured public API origin.
+
+**The checked-in `settings.py` is development-oriented**: it currently uses `DEBUG=True` and local allowed hosts/CORS settings. Before deploying externally, configure a strong secret, `DEBUG=False`, exact allowed hosts and trusted origins, secure HTTPS handling, a production WSGI server, and restricted access. Do not expose Fiber or relayer RPC ports. Gunicorn and VPS service files are proposed deployment additions, not dependencies already present in this backend repository.
+
+### Example: supervise the worker on a Linux VPS
+
+After installing the backend, configuring the private environment and migrating PostgreSQL, create a dedicated non-root service account and adjust paths to match your installation. Example `/etc/systemd/system/agie-worker.service`:
+
+```ini
+[Unit]
+Description=Agie Fiber and CKB reconciliation worker
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=agie
+WorkingDirectory=/opt/agie/backend
+EnvironmentFile=/opt/agie/backend/.env
+ExecStart=/opt/agie/backend/.venv/bin/python manage.py run_receipt_worker --interval 15
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now agie-worker
+sudo systemctl status agie-worker
+sudo journalctl -u agie-worker -f
+```
+
+The same supervision approach applies to the API, relayer and Fiber nodes, with separate service definitions and persistent state. This worker unit is an example, not a live-tested VPS configuration; provision its dependencies and check logs and reconciliation after startup.
+
+Use one supervised worker and one instance per dedicated node identity/relayer store. Backup persistent state consistently; do not run the same identities on multiple machines. The automated worker retries reconciliation, not arbitrary missing liquidity, new grants or unsafe duplicate sends.
+
+## Security and limitations
+
+- Testnet only. Agie is operator-managed, not decentralized escrow or independent custody.
+- All financial state transitions must be supported by server-side verification and authorization, not browser claims.
+- Workspace tokens and recovery codes are secrets. The prototype is not KYC or a hardened identity provider.
+- A signed CKB receipt commitment proves inclusion, not the underlying truth of a cash attestation.
+- Keep signing keys in the dedicated signer and all RPC credentials private. Never publish keys, recovery secrets or database URLs.
+- Required before real-money operation: reviewed custody, reserve reconciliation, abuse controls, regulated lending arrangements, independent security review and operational recovery planning.
+
+## Related repositories
+
+- [Agie — main project and hackathon submission](https://github.com/moa-mel/agie)
+- [Agie Frontend — merchant, customer and lender interface](https://github.com/moa-mel/agie-frontend)
+- [Fiber Network](https://github.com/nervosnetwork/fiber)
+- [Nervos CKB](https://github.com/nervosnetwork/ckb)
+- [CCC SDK](https://github.com/ckb-ecofund/ccc)
+
+Built by [Olaitan Akano](https://github.com/moa-mel).
