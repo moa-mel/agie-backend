@@ -6,3 +6,4 @@ cryptography>=44
 django-cors-headers>=4.7
 python-dotenv>=1.0,<2
 dj-database-url>=2.2,<4
+gunicorn>=23,<24

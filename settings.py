@@ -7,9 +7,18 @@ BASE_DIR = Path(__file__).resolve().parent
 
 load_dotenv(BASE_DIR / ".env")
 
-SECRET_KEY=os.environ.get('SECRET_KEY','local-development-only')
-DEBUG=True
-ALLOWED_HOSTS=['localhost','127.0.0.1','backend']
+SECRET_KEY = os.environ["SECRET_KEY"]
+
+DEBUG = os.getenv("DEBUG", "False").lower() == "true"
+
+ALLOWED_HOSTS = [
+    host.strip()
+    for host in os.getenv(
+        "ALLOWED_HOSTS",
+        "localhost,127.0.0.1,backend"
+    ).split(",")
+    if host.strip()
+]
 ROOT_URLCONF='urls'
 
 INSTALLED_APPS=[
@@ -32,10 +41,13 @@ MIDDLEWARE = [
 ]
 
 CORS_ALLOWED_ORIGINS = [
-        "http://localhost:3000", #local Frontend
-        "http://localhost:8000", #local backend
-
-    ] + [f"http://127.0.0.1:{port}" for port in range(5173, 5180)]
+    origin.strip()
+    for origin in os.getenv(
+        "CORS_ALLOWED_ORIGINS",
+        "http://localhost:3000"
+    ).split(",")
+    if origin.strip()
+]
 
 CSRF_TRUSTED_ORIGINS = [
     f"https://{host}"
