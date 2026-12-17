@@ -46,7 +46,7 @@ CSRF_TRUSTED_ORIGINS = [
 DATABASES = {
     'default': dj_database_url.config(
         default=os.environ['DATABASE_URL'],
-        conn_max_age=600
+         conn_max_age=0
     )
 }
 DEFAULT_AUTO_FIELD='django.db.models.BigAutoField'
