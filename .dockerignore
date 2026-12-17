@@ -1,33 +1,48 @@
-myenv/
+# Python virtual environments
+.venv/
 venv/
+myenv/
+winenv/
+env/
 
-__pycache__/
+# Python cache
+**/__pycache__/
 *.pyc
 *.pyo
 *.pyd
-*.log
 
+# Environment variables and secrets
 .env
 .env.*
+**/.env
+**/.env.*
+*.pem
+*.key
 
+# Git
 .git/
 .gitignore
+
+# IDE and OS files
 .vscode/
+.idea/
 .DS_Store
 
+# Test and cache files
 .pytest_cache/
 .mypy_cache/
 .coverage
+htmlcov/
 
+# Logs and runtime data
+*.log
+*.sqlite
+*.sqlite3
+*.db
+backups/
+data/
+fiber-data/
+
+# Generated files
 staticfiles/
 media/
-
-*.sqlite3
-db.sqlite3
-celerybeat-schedule*
-
-.venv/
-winenv/
-
-# Face models are downloaded during the image build
-models/
