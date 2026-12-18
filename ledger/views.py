@@ -23,6 +23,7 @@ from .ckb_service import CKBError
 from .receipt_anchors import anchor_details, eligible
 from . import fiber_outbox as outbox
 from . import security, managed_payments as managed
+from . import demo_credit
 
 
 def uid(): return str(uuid.uuid4())
@@ -134,6 +135,15 @@ def run(req, action, body):
 
     user=auth_user(req)
     actor=user['id']
+    if action == "demo_credit_status":
+        return demo_credit.status(user)
+
+    if action == "claim_demo_credit":
+        return demo_credit.claim(
+            user,
+            body.get("code", ""),
+        )
+    
     if action=='recovery_setup':
         return security.rotate_recovery(actor)
     if action=='managed_balance':
