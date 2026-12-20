@@ -27,7 +27,15 @@ Agie operates dedicated self-hosted Fiber testnet nodes through private JSON-RPC
 
 For market research, team details, product roadmap and the hackathon submission, visit the [main Agie repository](https://github.com/moa-mel/agie).
 
-## The agie credit code is 382cbcda4476e8e5575a7783ff902c66
+
+
+https://github.com/user-attachments/assets/1f5905ec-0fea-4028-aa6f-24974e0cc7ba
+
+
+
+Demo Link: https://youtu.be/KYdNuCRtZEI?si=ymmfsFJx4Q1tS_sE
+
+## To test the credit ckb claim use the agie credit code is 382cbcda4476e8e5575a7783ff902c66
 
 ## Core capabilities
 
